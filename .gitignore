@@ -56,3 +56,4 @@ graphify-out/
 
 # Real bills must never be tracked (security audit 7.1) - invoices live in Supabase storage
 *.pdf
+/storage-backup/
