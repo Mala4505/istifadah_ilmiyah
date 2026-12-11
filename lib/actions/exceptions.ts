@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { createClient, getAuthUser } from '@/lib/supabase/server'
-import { logRawError } from '@/lib/friendly-error'
+import { logRawError, serverErrorMessage } from '@/lib/friendly-error'
 import { shapeBatchResolveResult } from '@/components/exceptions/bulk-selection'
 import { getStaffContext } from '@/lib/export/auth'
 import { isAdminOrAbove, isSuperadmin } from '@/lib/auth/roles'
@@ -175,7 +175,7 @@ export async function resolveException(input: {
     .select('id')
 
   if (error) {
-    return { ok: false, error: logRawError('exceptions.resolveException', error.message) }
+    return { ok: false, error: serverErrorMessage('exceptions.resolveException', error.message) }
   }
   if (!data || data.length === 0) {
     return {
@@ -262,7 +262,7 @@ export async function resolveExceptions(input: {
     .select('id')
 
   if (error) {
-    return { ok: false, error: logRawError('exceptions.resolveExceptions', error.message) }
+    return { ok: false, error: serverErrorMessage('exceptions.resolveExceptions', error.message) }
   }
 
   const { updated, skipped } = shapeBatchResolveResult(ids, (data ?? []) as { id: number }[])

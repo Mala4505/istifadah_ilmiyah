@@ -1,0 +1,27 @@
+# Software Composition Analysis (Secure Coding Standard: SCA / Dependency
+# Security): weekly pull requests for outdated or vulnerable npm packages and
+# GitHub Actions. Security fixes are opened as soon as an advisory is
+# published, independent of this schedule (enable "Dependabot security updates"
+# in the repository settings).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      # One PR for all non-breaking updates keeps the queue reviewable.
+      minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      # xlsx comes from the SheetJS CDN tarball (package.json), not the npm
+      # registry, so Dependabot cannot update it. Check cdn.sheetjs.com by hand.
+      - dependency-name: xlsx
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday

@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { requireAdminOrAbove } from '@/lib/export/auth'
-import { logRawError } from '@/lib/friendly-error'
+import { serverErrorMessage } from '@/lib/friendly-error'
 import { dismissalPairs, MAX_CLUSTER_SIZE } from '@/lib/vendor-clusters/group'
 
 type ActionResult = { ok: true } | { ok: false; error: string }
@@ -52,7 +52,7 @@ export async function acceptVendorCluster(input: {
     .in('id', memberVendorIds)
     .returns<{ id: number; display_name: string; cluster_group_id: number | null }[]>()
 
-  if (readError) return { ok: false, error: logRawError('vendorClusters.accept:read', readError.message) }
+  if (readError) return { ok: false, error: serverErrorMessage('vendorClusters.accept:read', readError.message) }
   if (!rows || rows.length !== memberVendorIds.length) {
     return { ok: false, error: 'One of these vendors no longer exists. Refresh the page and try again.' }
   }
@@ -77,14 +77,14 @@ export async function acceptVendorCluster(input: {
     .from('vendor')
     .update({ cluster_group_id: rootVendorId })
     .in('cluster_group_id', toMerge)
-  if (repointError) return { ok: false, error: logRawError('vendorClusters.accept:repoint', repointError.message) }
+  if (repointError) return { ok: false, error: serverErrorMessage('vendorClusters.accept:repoint', repointError.message) }
 
   const { data: merged, error: mergeError } = await supabase
     .from('vendor')
     .update({ cluster_group_id: rootVendorId, is_confirmed: true })
     .in('id', toMerge)
     .select('id')
-  if (mergeError) return { ok: false, error: logRawError('vendorClusters.accept:merge', mergeError.message) }
+  if (mergeError) return { ok: false, error: serverErrorMessage('vendorClusters.accept:merge', mergeError.message) }
   if ((merged ?? []).length !== toMerge.length) {
     // RLS silently filtered the update -- treat as a permissions problem.
     return { ok: false, error: 'Merging vendors is an admin-only action.' }
@@ -114,7 +114,7 @@ export async function dismissVendorCluster(input: { vendorIds: number[] }): Prom
       ignoreDuplicates: true,
     })
 
-  if (error) return { ok: false, error: logRawError('vendorClusters.dismiss', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('vendorClusters.dismiss', error.message) }
 
   revalidateVendorSettings()
   return { ok: true }

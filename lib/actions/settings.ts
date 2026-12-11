@@ -16,7 +16,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { createClient, getAuthUser } from '@/lib/supabase/server'
-import { logRawError } from '@/lib/friendly-error'
+import { serverErrorMessage } from '@/lib/friendly-error'
 import { getStaffContext } from '@/lib/export/auth'
 import { isAdminOrAbove } from '@/lib/auth/roles'
 import { SHORTCUT_DEFINITIONS, type ShortcutActionId, type ShortcutBinding } from '@/lib/shortcuts/config'
@@ -105,7 +105,7 @@ export async function saveKeymapPreferences(input: SaveKeymapPreferencesInput): 
     .eq('id', user.id)
 
   if (error) {
-    return { ok: false, error: logRawError('settings.saveKeymapPreferences', error.message) }
+    return { ok: false, error: serverErrorMessage('settings.saveKeymapPreferences', error.message) }
   }
 
   revalidatePath('/settings')
@@ -140,7 +140,7 @@ export async function saveMaxUploadPages(value: number): Promise<SimpleActionRes
     .eq('id', 1)
 
   if (error) {
-    return { ok: false, error: logRawError('settings.saveMaxUploadPages', error.message) }
+    return { ok: false, error: serverErrorMessage('settings.saveMaxUploadPages', error.message) }
   }
 
   revalidatePath('/settings')

@@ -4,11 +4,13 @@ import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
 import { deleteDocument, getSignedUrl } from '@/lib/storage'
 import { extractAndPersist } from '@/lib/jobs/handlers/extract'
-import { logRawError } from '@/lib/friendly-error'
+import { logRawError, serverErrorMessage } from '@/lib/friendly-error'
 import { rankCandidates, type MatchableEntry } from '@/lib/matching'
 import { normalizeVendorName } from '@/lib/normalize'
 import { getSelectedEventId } from '@/lib/events/current'
-import { requireAdminOrAbove } from '@/lib/export/auth'
+import { getStaffContext, requireAdminOrAbove } from '@/lib/export/auth'
+import { recordAdminAudit } from '@/lib/audit'
+import { BULK_TOO_MANY_MESSAGE, MAX_BULK_IDS, cleanIdList, idSchema } from '@/lib/validation/ids'
 import { assertDocumentWritable } from '@/lib/auth/scope'
 import { buildIlikeOrFilter } from '@/lib/postgrest-filter'
 import { computeBillPosition } from '@/lib/review/bill-position'
@@ -52,7 +54,7 @@ export async function attachDocumentToEntry(input: {
   documentId: number
   entryId: number
 }): Promise<ActionResult> {
-  if (!Number.isInteger(input.documentId) || !Number.isInteger(input.entryId)) {
+  if (!idSchema.safeParse(input?.documentId).success || !idSchema.safeParse(input?.entryId).success) {
     return { ok: false, error: 'Invalid document or entry id.' }
   }
 
@@ -63,7 +65,7 @@ export async function attachDocumentToEntry(input: {
     p_entry_ids: [input.entryId],
   })
   if (linkError) {
-    return { ok: false, error: logRawError('documents.attachDocumentToEntry', linkError.message) }
+    return { ok: false, error: serverErrorMessage('documents.attachDocumentToEntry', linkError.message) }
   }
 
   revalidatePath('/documents')
@@ -107,7 +109,7 @@ export async function manualExtractNow(documentId: number): Promise<ActionResult
     .eq('id', documentId)
     .select('id')
 
-  if (error) return { ok: false, error: logRawError('documents.manualExtractNow', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('documents.manualExtractNow', error.message) }
   if (!data || data.length === 0) {
     return { ok: false, error: `No document was updated. ${PERMISSION_HINT}` }
   }
@@ -155,8 +157,16 @@ export interface BulkAttachResult {
  * reported, not silently dropped.
  */
 export async function bulkAttachDocuments(pairs: BulkAttachPair[]): Promise<BulkAttachResult> {
-  const cleanPairs = pairs.filter(
-    (p) => Number.isInteger(p.documentId) && p.documentId > 0 && Number.isInteger(p.entryId) && p.entryId > 0
+  const rawPairs: unknown[] = Array.isArray(pairs) ? pairs : []
+  if (rawPairs.length > MAX_BULK_IDS) {
+    return { success: false, attachedCount: 0, requestedCount: rawPairs.length, failedDocumentIds: [], error: BULK_TOO_MANY_MESSAGE }
+  }
+  const cleanPairs = rawPairs.filter(
+    (p): p is BulkAttachPair =>
+      !!p &&
+      typeof p === 'object' &&
+      idSchema.safeParse((p as BulkAttachPair).documentId).success &&
+      idSchema.safeParse((p as BulkAttachPair).entryId).success
   )
   const requestedCount = cleanPairs.length
 
@@ -231,7 +241,7 @@ export async function markNoEntryExpected(documentId: number): Promise<ActionRes
     .eq('id', documentId)
     .select('id')
 
-  if (error) return { ok: false, error: logRawError('documents.markNoEntryExpected', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('documents.markNoEntryExpected', error.message) }
   if (!data || data.length === 0) {
     return { ok: false, error: `No document was updated. ${PERMISSION_HINT}` }
   }
@@ -265,7 +275,7 @@ export async function detachDocumentFromEntry(
     p_entry_id: entryId,
   })
   if (unlinkError) {
-    return { ok: false, error: logRawError('documents.detachDocumentFromEntry', unlinkError.message) }
+    return { ok: false, error: serverErrorMessage('documents.detachDocumentFromEntry', unlinkError.message) }
   }
 
   revalidatePath('/documents')
@@ -316,7 +326,11 @@ export interface BulkDeleteResult {
  * visible to this user) doesn't block the rest of the selection.
  */
 export async function deleteDocuments(documentIds: number[]): Promise<BulkDeleteResult> {
-  const cleanIds = documentIds.filter((id) => Number.isInteger(id) && id > 0)
+  const cleaned = cleanIdList(documentIds)
+  if (!cleaned.ok) {
+    return { success: false, deletedCount: 0, requestedCount: 0, failedDocumentIds: [], error: BULK_TOO_MANY_MESSAGE }
+  }
+  const cleanIds = cleaned.ids
   const requestedCount = cleanIds.length
 
   if (requestedCount === 0) {
@@ -356,6 +370,19 @@ export async function deleteDocuments(documentIds: number[]): Promise<BulkDelete
     } catch (err) {
       logRawError('documents.deleteDocuments.storage', err instanceof Error ? err.message : String(err))
     }
+  }
+
+  // Audited only for a signed-in caller: an anonymous call is refused by the
+  // RPC and must never reach the service-role client the audit log writes with.
+  const staff = deletedCount > 0 || failedDocumentIds.length > 0 ? await getStaffContext() : null
+  if (staff) {
+    await recordAdminAudit({
+      actorId: staff.userId,
+      action: 'document.delete',
+      outcome: deletedCount === 0 ? 'failed' : 'ok',
+      targetType: 'source_document',
+      details: { deletedCount, requestedCount, failedDocumentIds: failedDocumentIds.slice(0, 50), ids: cleanIds.slice(0, 50) },
+    })
   }
 
   revalidatePath('/documents')
@@ -413,7 +440,7 @@ export interface EntrySearchResult {
 export async function searchEntriesForAttach(
   query: string
 ): Promise<{ ok: true; results: EntrySearchResult[] } | { ok: false; error: string }> {
-  const trimmed = (typeof query === 'string' ? query : '').trim()
+  const trimmed = (typeof query === 'string' ? query : '').trim().slice(0, 200)
   if (trimmed.length < 2) {
     return { ok: true, results: [] }
   }
@@ -429,7 +456,7 @@ export async function searchEntriesForAttach(
     .order('date', { ascending: false })
     .limit(10)
 
-  if (error) return { ok: false, error: logRawError('documents.searchEntriesForAttach', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('documents.searchEntriesForAttach', error.message) }
 
   // Same event-scoped department-name resolution as getInboxMatchCandidates
   // -- cosmetic only (helps tell apart similar-looking search results), so
@@ -616,7 +643,7 @@ export async function getDocumentViewDetail(
     .order('line_order')
 
   if (lineItemsError) {
-    return { ok: false, error: logRawError('documents.getDocumentViewDetail', lineItemsError.message) }
+    return { ok: false, error: serverErrorMessage('documents.getDocumentViewDetail', lineItemsError.message) }
   }
 
   return {
@@ -716,6 +743,11 @@ export async function getInboxMatchCandidates(
   docIds: number[],
   extractionIdsNeedingRank?: number[]
 ): Promise<Record<number, CandidateEntryView[]>> {
+  const cleanedDocs = cleanIdList(docIds, 1000)
+  const cleanedExtractions = cleanIdList(extractionIdsNeedingRank ?? [], 1000)
+  if (!cleanedDocs.ok || !cleanedExtractions.ok) return {}
+  docIds = cleanedDocs.ids
+  if (extractionIdsNeedingRank !== undefined) extractionIdsNeedingRank = cleanedExtractions.ids
   if (docIds.length === 0) return {}
   const supabase = await createClient()
 

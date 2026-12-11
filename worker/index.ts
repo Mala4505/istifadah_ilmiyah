@@ -22,6 +22,7 @@ import * as Sentry from '@sentry/nextjs'
 import { serverEnv } from '@/lib/env.server'
 import { publicEnv } from '@/lib/env'
 import { claimNextJob, sweepJobQueue } from '@/lib/jobs/queue'
+import { purgeAbandonedUploads } from '@/lib/storage'
 
 // This is a standalone Node process (not booted through Next.js), so it
 // doesn't go through instrumentation.ts — it needs its own Sentry.init(),
@@ -131,6 +132,11 @@ async function maybeSweep(): Promise<void> {
   } catch (err) {
     console.error('[worker] sweep failed:', err)
     Sentry.captureException(err, { tags: { job_type: 'sweep_job_queue' } })
+  }
+
+  const purge = await purgeAbandonedUploads()
+  if (purge.rowsRemoved || purge.filesRemoved) {
+    console.log(`[worker] abandoned uploads: ledger=${purge.rowsRemoved} files=${purge.filesRemoved}`)
   }
 }
 

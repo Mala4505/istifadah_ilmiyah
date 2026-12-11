@@ -2,7 +2,8 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
-import { logRawError } from '@/lib/friendly-error'
+import { serverErrorMessage } from '@/lib/friendly-error'
+import { BULK_TOO_MANY_MESSAGE, cleanIdList } from '@/lib/validation/ids'
 import { getSelectedEvent, isEventMutable } from '@/lib/events/current'
 import { requireAdminOrAbove } from '@/lib/export/auth'
 import { assertEntryVisible, filterWritableEntryIds } from '@/lib/auth/scope'
@@ -86,7 +87,7 @@ export async function saveEntryEnrichment(
     .select('id')
 
   if (error) {
-    return { success: false, error: logRawError('entry-enrichment.saveEntryEnrichment', error.message) }
+    return { success: false, error: serverErrorMessage('entry-enrichment.saveEntryEnrichment', error.message) }
   }
 
   if (!data || data.length === 0) {
@@ -154,7 +155,7 @@ export async function setEntryClassification(
     .select('id')
 
   if (error) {
-    return { success: false, error: logRawError('entry-enrichment.setEntryClassification', error.message) }
+    return { success: false, error: serverErrorMessage('entry-enrichment.setEntryClassification', error.message) }
   }
 
   if (!data || data.length === 0) {
@@ -211,9 +212,11 @@ export interface BulkEntryActionResult {
 export async function bulkSaveEntryEnrichment(
   input: BulkSaveEntryEnrichmentInput
 ): Promise<BulkEntryActionResult> {
-  const cleanIds = Array.from(new Set(Array.isArray(input.entryIds) ? input.entryIds : [])).filter(
-    (id) => Number.isInteger(id) && id > 0
-  )
+  const cleaned = cleanIdList(input?.entryIds)
+  if (!cleaned.ok) {
+    return { success: false, updatedCount: 0, requestedCount: 0, error: BULK_TOO_MANY_MESSAGE }
+  }
+  const cleanIds = cleaned.ids
   const requestedCount = cleanIds.length
 
   if (requestedCount === 0) {
@@ -260,7 +263,7 @@ export async function bulkSaveEntryEnrichment(
   const { data, error } = await supabase.from('entries').update(patch).in('id', writable.ids).select('id')
 
   if (error) {
-    return { success: false, updatedCount: 0, requestedCount, error: logRawError('entry-enrichment.bulkSaveEntryEnrichment', error.message) }
+    return { success: false, updatedCount: 0, requestedCount, error: serverErrorMessage('entry-enrichment.bulkSaveEntryEnrichment', error.message) }
   }
 
   const updatedCount = data?.length ?? 0
@@ -342,7 +345,7 @@ export async function setSettlesEntry(
     .select('id')
 
   if (error) {
-    return { success: false, error: logRawError('entry-enrichment.setSettlesEntry', error.message) }
+    return { success: false, error: serverErrorMessage('entry-enrichment.setSettlesEntry', error.message) }
   }
   if (!data || data.length === 0) {
     return {

@@ -194,3 +194,69 @@ export async function clearPendingUpload(path: string): Promise<void> {
     // Housekeeping only; the row is harmless once source_document owns the path.
   }
 }
+
+/** How long an issued-but-never-finalised upload is kept before cleanup. */
+const ABANDONED_UPLOAD_AGE_MS = 24 * 60 * 60 * 1000
+/** Per run, so one cleanup never turns into a long table scan. */
+const ABANDONED_UPLOAD_BATCH = 200
+
+/**
+ * Housekeeping for the pending-upload ledger (Secure Coding Standard, File
+ * Upload Security / Resource Exhaustion). A browser that asked for a signed
+ * upload URL but never called /api/documents/ingest leaves a ledger row and,
+ * if it did PUT the bytes, an orphan object in the bucket that no
+ * source_document points at. Rows older than a day are removed here; the
+ * object is deleted only when no source_document owns that path (a finalised
+ * upload whose clearPendingUpload() failed keeps its file). Never throws.
+ */
+export async function purgeAbandonedUploads(): Promise<{ rowsRemoved: number; filesRemoved: number }> {
+  const result = { rowsRemoved: 0, filesRemoved: 0 }
+  try {
+    const client = getStorageClient()
+    const cutoff = new Date(Date.now() - ABANDONED_UPLOAD_AGE_MS).toISOString()
+    const { data: rows, error } = await client
+      .from('pending_upload')
+      .select('path')
+      .lt('created_at', cutoff)
+      .order('created_at', { ascending: true })
+      .limit(ABANDONED_UPLOAD_BATCH)
+    if (error) {
+      if (!isMissingTable(error)) console.error('[storage] purgeAbandonedUploads lookup failed:', error)
+      return result
+    }
+    const paths = (rows ?? []).map((r) => r.path as string)
+    if (paths.length === 0) return result
+
+    const { data: owned, error: ownedError } = await client
+      .from('source_document')
+      .select('storage_path')
+      .in('storage_path', paths)
+    if (ownedError) {
+      console.error('[storage] purgeAbandonedUploads ownership check failed:', ownedError)
+      return result
+    }
+    const ownedPaths = new Set((owned ?? []).map((r) => r.storage_path as string))
+    const orphans = paths.filter((p) => !ownedPaths.has(p))
+
+    if (orphans.length > 0) {
+      // remove() ignores paths that were never uploaded, so this is safe for
+      // URLs that were issued but never used.
+      const { data: removed, error: removeError } = await client.storage.from(BUCKET).remove(orphans)
+      if (removeError) {
+        console.error('[storage] purgeAbandonedUploads remove failed:', removeError)
+        return result
+      }
+      result.filesRemoved = removed?.length ?? 0
+    }
+
+    const { error: deleteError } = await client.from('pending_upload').delete().in('path', paths)
+    if (deleteError) {
+      console.error('[storage] purgeAbandonedUploads ledger delete failed:', deleteError)
+      return result
+    }
+    result.rowsRemoved = paths.length
+  } catch (err) {
+    console.error('[storage] purgeAbandonedUploads threw:', err)
+  }
+  return result
+}

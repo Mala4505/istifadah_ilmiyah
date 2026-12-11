@@ -1,0 +1,48 @@
+# Continuous integration: every push to master and every pull request runs the
+# same checks a reviewer would (Secure Coding Standard: Secure Code Review,
+# SAST, SCA). Offline only -- no secrets are passed in, so a pull request from a
+# fork cannot read anything.
+#
+#   lint       eslint (next/core-web-vitals + next/typescript)
+#   typecheck  tsc --noEmit
+#   test       vitest unit suite (offline; includes the server-action auth-guard
+#              test and the RLS/CSV/http-guard regressions)
+#   audit      npm audit on production dependencies, failing on high/critical
+#
+# CodeQL (SAST) runs in codeql.yml; Dependabot (SCA updates) in dependabot.yml.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24 # same as worker.yml
+          cache: npm
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Dependency audit (production, high and critical)
+        run: npm audit --omit=dev --audit-level=high

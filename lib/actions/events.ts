@@ -21,7 +21,8 @@ import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { Pool } from 'pg'
 import { serverEnv } from '@/lib/env.server'
-import { logRawError } from '@/lib/friendly-error'
+import { serverErrorMessage } from '@/lib/friendly-error'
+import { recordAdminAudit } from '@/lib/audit'
 import { requireAdminOrAbove } from '@/lib/export/auth'
 import { ACTIVE_EVENT_COOKIE } from '@/lib/events/current'
 import { DB_SCHEMA } from '@/lib/db-schema'
@@ -56,7 +57,7 @@ export async function setActiveEvent(eventId: number): Promise<SimpleActionResul
     .select('id')
     .eq('id', parsed.data)
     .maybeSingle()
-  if (eventError) return { ok: false, error: logRawError('events.setActiveEvent', eventError.message) }
+  if (eventError) return { ok: false, error: serverErrorMessage('events.setActiveEvent', eventError.message) }
   if (!eventRow) return { ok: false, error: 'That event could not be found.' }
 
   // httpOnly: only server code reads this cookie (no document.cookie reader).
@@ -184,6 +185,13 @@ export async function createEvent(input: CreateEventInput): Promise<CreateEventR
     // Layout-level: every screen that fetches the selected/current event
     // needs the new row to appear, and the event history list (now a tab on
     // /settings) needs to show it too.
+    await recordAdminAudit({
+      actorId: gate.staff.userId,
+      action: 'event.create',
+      targetType: 'event',
+      targetId: eventId,
+      details: { name, hijriYear },
+    })
     revalidatePath('/', 'layout')
     revalidatePath('/settings')
 
@@ -194,7 +202,7 @@ export async function createEvent(input: CreateEventInput): Promise<CreateEventR
     if (message.includes('event_hijri_year_key')) {
       return { ok: false, error: `An event for Hijri year "${hijriYear}" already exists.` }
     }
-    return { ok: false, error: logRawError('events.createEvent', message) }
+    return { ok: false, error: serverErrorMessage('events.createEvent', message) }
   } finally {
     client.release()
   }

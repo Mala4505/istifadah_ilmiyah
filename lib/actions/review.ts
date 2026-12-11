@@ -12,7 +12,7 @@ import { cookies } from 'next/headers'
 import { createClient, getAuthUser } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { getSignedUrl } from '@/lib/storage'
-import { logRawError } from '@/lib/friendly-error'
+import { logRawError, serverErrorMessage } from '@/lib/friendly-error'
 import { normalizeVendorName } from '@/lib/normalize'
 import { isSameGstin, validateGstin } from '@/lib/analytics/gstin'
 import { serverEnv } from '@/lib/env.server'
@@ -50,6 +50,50 @@ async function requireActiveAdmin(what: string): Promise<StaffGate> {
 }
 
 const positiveInt = z.number().int().positive()
+
+// Secure Coding Standard (API Object Validation): the review save payload is
+// checked field by field before it reaches verify_document_extraction --
+// bounded text lengths, finite amounts within numeric(14,2), a capped line
+// count. Unknown keys are stripped (the RPC reads a fixed key list anyway).
+const MAX_AMOUNT = 1e12
+const text = (max: number) => z.string().max(max).nullable()
+const amount = z.number().finite().min(-MAX_AMOUNT).max(MAX_AMOUNT).nullable()
+const verifiedHeaderSchema = z.object({
+  vendor_name: text(500),
+  vendor_gstin: text(50),
+  vendor_phone: text(100),
+  vendor_email: text(320),
+  vendor_address: text(2000),
+  buyer_gstin: text(50),
+  buyer_name: text(500),
+  invoice_number: text(200),
+  invoice_date: text(40),
+  subtotal: amount,
+  bill_discount: amount,
+  tax_amount: amount,
+  total_amount: amount,
+  notes: text(5000),
+})
+const verifiedLineItemSchema = z.object({
+  id: z.number().int(),
+  description: text(2000),
+  hsn_sac_code: text(50),
+  quantity: amount,
+  quantity_raw_text: text(200),
+  unit: text(100),
+  unit_normalized: text(100),
+  rate: amount,
+  discount: text(200),
+  amount,
+})
+const saveVerificationSchema = z.object({
+  sourceDocumentId: positiveInt,
+  documentExtractionId: positiveInt,
+  header: verifiedHeaderSchema,
+  lineItems: z.array(verifiedLineItemSchema).max(2000),
+  vendorId: positiveInt.nullable(),
+  expectedExtractionRunId: positiveInt.nullable(),
+})
 
 const confirmVendorAliasSchema = z.object({
   vendorId: positiveInt,
@@ -243,12 +287,15 @@ export async function saveVerification(input: SaveVerificationInput): Promise<Sa
   // through the service-role client and used to run ahead of any role check.
   const gate = await requireActiveAdmin('Saving a review')
   if (!gate.ok) return { ok: false, error: gate.error }
-  if (!positiveInt.safeParse(input.documentExtractionId).success) {
-    return { ok: false, error: 'Invalid document extraction id.' }
+  const parsedInput = saveVerificationSchema.safeParse(input)
+  if (!parsedInput.success) {
+    logRawError('review.saveVerification:input', JSON.stringify(parsedInput.error.issues.slice(0, 5)))
+    return {
+      ok: false,
+      error: 'Some of the values in this review are not valid (too long, or not a number). Check the fields and try again.',
+    }
   }
-  if (input.vendorId !== null && !positiveInt.safeParse(input.vendorId).success) {
-    return { ok: false, error: 'Invalid vendor id.' }
-  }
+  input = parsedInput.data
   const scope = await assertExtractionWritable(input.documentExtractionId, gate.staff.role)
   if (!scope.ok) return { ok: false, error: scope.error }
 
@@ -302,7 +349,7 @@ export async function saveVerification(input: SaveVerificationInput): Promise<Sa
     const conflict = error.message.startsWith('SAVE_CONFLICT:')
     return {
       ok: false,
-      error: logRawError('review.saveVerification', error.message),
+      error: serverErrorMessage('review.saveVerification', error.message),
       ...(conflict ? { conflict: true as const } : {}),
     }
   }
@@ -513,7 +560,7 @@ export async function claimReviewDocument(
   const { data: claimedRows, error: updateError } = await query.select('id')
 
   if (updateError) {
-    return { ok: false, error: logRawError('review.claimReviewDocument', updateError.message) }
+    return { ok: false, error: serverErrorMessage('review.claimReviewDocument', updateError.message) }
   }
 
   if (claimedRows && claimedRows.length > 0) {
@@ -537,7 +584,7 @@ export async function claimReviewDocument(
     .maybeSingle()
 
   if (readError) {
-    return { ok: false, error: logRawError('review.claimReviewDocument', readError.message) }
+    return { ok: false, error: serverErrorMessage('review.claimReviewDocument', readError.message) }
   }
   if (!doc) {
     return { ok: false, error: 'Document not found, or you do not have visibility into it.' }
@@ -587,7 +634,7 @@ export async function releaseReviewDocument(sourceDocumentId: number): Promise<S
     .eq('claimed_by', user.id)
 
   if (error) {
-    return { ok: false, error: logRawError('review.releaseReviewDocument', error.message) }
+    return { ok: false, error: serverErrorMessage('review.releaseReviewDocument', error.message) }
   }
   return { ok: true }
 }
@@ -610,7 +657,7 @@ export async function getReviewDocumentUrl(
     .maybeSingle()
 
   if (error) {
-    return { ok: false, error: logRawError('review.getReviewDocumentUrl', error.message) }
+    return { ok: false, error: serverErrorMessage('review.getReviewDocumentUrl', error.message) }
   }
   if (!doc) {
     return { ok: false, error: 'Document not found, or you do not have visibility into it.' }
@@ -686,7 +733,7 @@ export async function flagReviewException(input: {
   })
 
   if (error) {
-    return { ok: false, error: logRawError('review.flagReviewException', error.message) }
+    return { ok: false, error: serverErrorMessage('review.flagReviewException', error.message) }
   }
 
   revalidatePath('/review')
@@ -734,7 +781,7 @@ export async function attachExtractionToEntry(input: {
     p_document_extraction_id: input.documentExtractionId,
     p_entry_ids: [input.entryId],
   })
-  if (error) return { ok: false, error: logRawError('review.attachExtractionToEntry', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.attachExtractionToEntry', error.message) }
 
   const { data: bill } = await supabase
     .from('document_extraction')
@@ -782,7 +829,7 @@ export async function addBillEntryLink(input: {
     p_document_extraction_id: input.documentExtractionId,
     p_entry_id: input.entryId,
   })
-  if (error) return { ok: false, error: logRawError('review.addBillEntryLink', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.addBillEntryLink', error.message) }
 
   const { data: bill } = await supabase
     .from('document_extraction')
@@ -824,7 +871,7 @@ export async function detachExtractionFromEntry(input: {
     p_document_extraction_id: input.documentExtractionId,
     p_entry_id: input.entryId,
   })
-  if (error) return { ok: false, error: logRawError('review.detachExtractionFromEntry', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.detachExtractionFromEntry', error.message) }
 
   revalidatePath('/review')
   revalidatePath('/documents')
@@ -854,7 +901,7 @@ export async function setBillEntryLinks(input: {
     p_document_extraction_id: input.documentExtractionId,
     p_entry_ids: entryIds,
   })
-  if (error) return { ok: false, error: logRawError('review.setBillEntryLinks', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.setBillEntryLinks', error.message) }
 
   revalidatePath('/review')
   revalidatePath('/documents')
@@ -977,7 +1024,7 @@ export async function saveEntryClassification(input: {
       .select('id, department_id')
       .eq('id', input.subDepartmentId)
       .maybeSingle()
-    if (subError) return { ok: false, error: logRawError('review.saveEntryClassification:sub', subError.message) }
+    if (subError) return { ok: false, error: serverErrorMessage('review.saveEntryClassification:sub', subError.message) }
     if (!sub || sub.department_id !== entryScope.entry.departmentId) {
       return { ok: false, error: 'That sub-department does not belong to this entry\'s department.' }
     }
@@ -989,7 +1036,7 @@ export async function saveEntryClassification(input: {
     .eq('id', input.entryId)
     .select('id')
 
-  if (error) return { ok: false, error: logRawError('review.saveEntryClassification', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.saveEntryClassification', error.message) }
   if (!data || data.length === 0) {
     return {
       ok: false,
@@ -1050,7 +1097,7 @@ export async function addLineItem(
     .maybeSingle()
 
   if (maxError) {
-    return { ok: false, error: logRawError('review.addLineItem', maxError.message) }
+    return { ok: false, error: serverErrorMessage('review.addLineItem', maxError.message) }
   }
 
   const nextLineOrder = ((maxRow?.line_order as number | undefined) ?? 0) + 1
@@ -1062,7 +1109,7 @@ export async function addLineItem(
     .single()
 
   if (error) {
-    return { ok: false, error: logRawError('review.addLineItem', error.message) }
+    return { ok: false, error: serverErrorMessage('review.addLineItem', error.message) }
   }
 
   revalidatePath('/review')
@@ -1103,7 +1150,7 @@ export async function refreshMatchCandidates(input: {
     .eq('id', input.documentExtractionId)
     .maybeSingle()
 
-  if (error) return { ok: false, error: logRawError('review.refreshMatchCandidates', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.refreshMatchCandidates', error.message) }
   if (!extraction) return { ok: false, error: 'That bill no longer exists.' }
 
   // Entry-bill links (Phase 4): a bill already linked to one entry may still
@@ -1135,7 +1182,7 @@ export async function refreshMatchCandidates(input: {
   } catch (err) {
     return {
       ok: false,
-      error: logRawError('review.refreshMatchCandidates', err instanceof Error ? err.message : String(err)),
+      error: serverErrorMessage('review.refreshMatchCandidates', err instanceof Error ? err.message : String(err)),
     }
   }
 }
@@ -1311,7 +1358,7 @@ export async function confirmVendorAlias(input: {
     .select('id')
     .eq('id', parsed.data.vendorId)
     .maybeSingle()
-  if (vendorError) return { ok: false, error: logRawError('review.confirmVendorAlias:vendor', vendorError.message) }
+  if (vendorError) return { ok: false, error: serverErrorMessage('review.confirmVendorAlias:vendor', vendorError.message) }
   if (!vendorRow) return { ok: false, error: 'That vendor could not be found.' }
 
   const admin = createAdminClient()
@@ -1319,7 +1366,7 @@ export async function confirmVendorAlias(input: {
     .from('vendor_alias')
     .upsert({ vendor_id: parsed.data.vendorId, raw_name: normalized, source: 'manual' }, { onConflict: 'raw_name', ignoreDuplicates: true })
 
-  if (error) return { ok: false, error: logRawError('review.confirmVendorAlias', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.confirmVendorAlias', error.message) }
   return { ok: true }
 }
 
@@ -1429,7 +1476,7 @@ export async function setPageSkipOverride(input: {
       .eq('source_document_id', input.sourceDocumentId)
 
     if (existingBillsError) {
-      return { ok: false, error: logRawError('review.setPageSkipOverride', existingBillsError.message) }
+      return { ok: false, error: serverErrorMessage('review.setPageSkipOverride', existingBillsError.message) }
     }
 
     const containingBill = (existingBills ?? []).find(
@@ -1466,7 +1513,7 @@ export async function setPageSkipOverride(input: {
         p_entry_ids: [],
       })
       if (unlinkError) {
-        return { ok: false, error: logRawError('review.setPageSkipOverride', unlinkError.message) }
+        return { ok: false, error: serverErrorMessage('review.setPageSkipOverride', unlinkError.message) }
       }
 
       let { error: deleteError } = await supabase.from('document_extraction').delete().eq('id', containingBill.id)
@@ -1476,7 +1523,7 @@ export async function setPageSkipOverride(input: {
           p_document_extraction_id: containingBill.id,
         })
         if (unlinkRateRefError) {
-          return { ok: false, error: logRawError('review.setPageSkipOverride', unlinkRateRefError.message) }
+          return { ok: false, error: serverErrorMessage('review.setPageSkipOverride', unlinkRateRefError.message) }
         }
         ;({ error: deleteError } = await supabase.from('document_extraction').delete().eq('id', containingBill.id))
       }
@@ -1490,7 +1537,7 @@ export async function setPageSkipOverride(input: {
               'is now referenced elsewhere -- it can\'t be removed automatically. Ask an admin to remove it.',
           }
         }
-        return { ok: false, error: logRawError('review.setPageSkipOverride', deleteError.message) }
+        return { ok: false, error: serverErrorMessage('review.setPageSkipOverride', deleteError.message) }
       }
     }
   }
@@ -1508,7 +1555,7 @@ export async function setPageSkipOverride(input: {
     .eq('page_number', input.pageNumber)
     .select('page_number')
 
-  if (error) return { ok: false, error: logRawError('review.setPageSkipOverride', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('review.setPageSkipOverride', error.message) }
   if (!data || data.length === 0) {
     return {
       ok: false,
@@ -1596,7 +1643,7 @@ export async function reExtractPage(input: {
   } catch (err) {
     return {
       ok: false,
-      error: logRawError('review.reExtractPage', err instanceof Error ? err.message : String(err)),
+      error: serverErrorMessage('review.reExtractPage', err instanceof Error ? err.message : String(err)),
     }
   }
 }
@@ -1641,7 +1688,7 @@ export async function createManualBillForPage(input: {
     .eq('source_document_id', input.sourceDocumentId)
     .eq('page_number', input.pageNumber)
     .maybeSingle()
-  if (visibleError) return { ok: false, error: logRawError('review.createManualBillForPage', visibleError.message) }
+  if (visibleError) return { ok: false, error: serverErrorMessage('review.createManualBillForPage', visibleError.message) }
   if (!visiblePage) return { ok: false, error: 'This page is no longer visible to you.' }
   if (visiblePage.is_financial_document === false) {
     return { ok: false, error: 'This page is skipped. Include it first, then add the bill.' }
@@ -1652,7 +1699,7 @@ export async function createManualBillForPage(input: {
     .from('document_extraction')
     .select('id, bill_index, page_number_start, page_number_end')
     .eq('source_document_id', input.sourceDocumentId)
-  if (billsError) return { ok: false, error: logRawError('review.createManualBillForPage', billsError.message) }
+  if (billsError) return { ok: false, error: serverErrorMessage('review.createManualBillForPage', billsError.message) }
 
   const existing = (bills ?? []).find(
     (b) =>
@@ -1681,7 +1728,7 @@ export async function createManualBillForPage(input: {
   if (insertError || !created) {
     return {
       ok: false,
-      error: logRawError('review.createManualBillForPage', insertError?.message ?? 'no row returned'),
+      error: serverErrorMessage('review.createManualBillForPage', insertError?.message ?? 'no row returned'),
     }
   }
 
@@ -1712,6 +1759,19 @@ export type ReExtractableHeaderField =
   | 'tax_amount'
   | 'total_amount'
 
+const reExtractableHeaderFieldSchema = z.enum([
+  'vendor_name',
+  'vendor_gstin',
+  'vendor_phone',
+  'vendor_email',
+  'vendor_address',
+  'invoice_number',
+  'invoice_date',
+  'subtotal',
+  'tax_amount',
+  'total_amount',
+])
+
 export type ReExtractFieldResult =
   | { ok: true; newValue: string | number | null }
   | { ok: false; error: string }
@@ -1738,8 +1798,13 @@ export async function reExtractField(input: {
   documentExtractionId: number
   field: ReExtractableHeaderField
 }): Promise<ReExtractFieldResult> {
-  if (!Number.isInteger(input.documentExtractionId)) {
+  if (!positiveInt.safeParse(input?.documentExtractionId).success) {
     return { ok: false, error: 'Invalid document extraction id.' }
+  }
+  // The type above only constrains TypeScript callers; a direct POST can send
+  // any string, so the field is checked against the same list at runtime.
+  if (!reExtractableHeaderFieldSchema.safeParse(input.field).success) {
+    return { ok: false, error: 'That field cannot be re-read on its own.' }
   }
 
   const staff = await getStaffContext()
@@ -1764,7 +1829,7 @@ export async function reExtractField(input: {
   } catch (err) {
     return {
       ok: false,
-      error: logRawError('review.reExtractField', err instanceof Error ? err.message : String(err)),
+      error: serverErrorMessage('review.reExtractField', err instanceof Error ? err.message : String(err)),
     }
   }
 }

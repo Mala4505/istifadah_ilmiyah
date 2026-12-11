@@ -8,6 +8,7 @@ import { isAdminOrAbove } from '@/lib/auth/roles'
 import { declaredLengthExceeds, originProblem } from '@/lib/http-guards'
 import { publicEnv } from '@/lib/env'
 import { logRawError } from '@/lib/friendly-error'
+import { spreadsheetFileProblem } from '@/lib/import/spreadsheet-guard'
 
 export const runtime = 'nodejs'
 // A department-budget sheet is two columns, one row per department (a small,
@@ -89,6 +90,10 @@ async function handlePOST(request: NextRequest) {
 
   const arrayBuffer = await file.arrayBuffer()
   const buffer = Buffer.from(arrayBuffer)
+  const typeProblem = spreadsheetFileProblem(file.name, buffer)
+  if (typeProblem) {
+    return NextResponse.json({ error: typeProblem }, { status: 415 })
+  }
   const fileHashSha256 = createHash('sha256').update(buffer).digest('hex')
 
   let workbook: XLSX.WorkBook

@@ -553,6 +553,8 @@ const ARG_OVERRIDES: Record<string, unknown[][]> = {
   'lib/actions/documents.ts:searchEntriesForAttach': [['acme traders']],
   'lib/actions/review.ts:searchReviewVendors': [['acme traders']],
   'lib/actions/entries.ts:replaceProvisionalUbblNumber': [[{ entryId: 1, ubblNumber: 'M-1' }]],
+  // `field` is checked against the re-extractable list before the auth check.
+  'lib/actions/review.ts:reExtractField': [[{ documentExtractionId: 1, field: 'vendor_name' }]],
   'lib/actions/entry-enrichment.ts:saveEntryEnrichment': [
     [{ entryId: 1, adminHeadId: 1, zoneId: 1, remark: 'x' }],
   ],

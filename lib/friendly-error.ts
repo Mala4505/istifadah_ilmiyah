@@ -35,6 +35,19 @@ export function logRawError<T>(context: string, raw: T): T {
 }
 
 /**
+ * For server actions and route handlers: logs the raw failure (as
+ * `logRawError` does) but returns the plain-English version, so the raw
+ * database/auth text never leaves the server (Secure Coding Standard, Error
+ * Handling). Use this -- not `logRawError` -- in `return { error: ... }`.
+ * Client code that runs the result through `toastError` / `friendlyErrorMessage`
+ * again is fine: a plain sentence passes through unchanged.
+ */
+export function serverErrorMessage(context: string, raw: string | null | undefined): string {
+  logRawError(context, raw)
+  return friendlyErrorMessage(raw)
+}
+
+/**
  * Pulls a human-ish sentence out of a raw string that is really a serialized
  * object — the single most common way an unreadable error reaches the screen.
  * Anthropic's Batch API error bodies, PostgREST envelopes and anything that

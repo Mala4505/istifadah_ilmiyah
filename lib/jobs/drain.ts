@@ -19,6 +19,7 @@
 import 'server-only'
 import * as Sentry from '@sentry/nextjs'
 import { claimJobById, claimNextJob, failJob, sweepJobQueue, type JobQueueRow } from '@/lib/jobs/queue'
+import { purgeAbandonedUploads } from '@/lib/storage'
 
 type JobHandler = (job: JobQueueRow) => Promise<void>
 
@@ -141,6 +142,9 @@ export async function drainJobQueue(
       Sentry.captureException(err, { tags: { job_type: 'drain', phase: 'sweep' } })
     }
   }
+  // Same scheduled slot: drop upload URLs that were issued but never finalised
+  // (and their orphan files). Never throws.
+  if (runSweep) await purgeAbandonedUploads()
 
   while (Date.now() < deadline) {
     let job: JobQueueRow | null

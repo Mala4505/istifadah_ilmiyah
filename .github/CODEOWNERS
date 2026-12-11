@@ -1,0 +1,13 @@
+# Every change needs the owner's review once branch protection on master has
+# "Require review from Code Owners" turned on (Secure Coding Standard: Secure
+# Code Review). Security-sensitive paths are listed separately so they stay
+# owned even if the default line changes later.
+*                       @Mala4505
+
+/supabase/migrations/   @Mala4505
+/lib/actions/           @Mala4505
+/lib/auth/              @Mala4505
+/app/api/               @Mala4505
+/middleware.ts          @Mala4505
+/next.config.ts         @Mala4505
+/.github/               @Mala4505

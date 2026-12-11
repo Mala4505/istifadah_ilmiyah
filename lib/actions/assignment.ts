@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createClient } from '@/lib/supabase/server'
-import { logRawError } from '@/lib/friendly-error'
+import { serverErrorMessage } from '@/lib/friendly-error'
 
 /**
  * Document-assignment mutation ("dividing the document inbox", 2026-08-29).
@@ -40,7 +40,7 @@ export async function setDocumentAssignees(
   })
 
   if (error) {
-    return { ok: false, error: logRawError('assignment.setDocumentAssignees', error.message) }
+    return { ok: false, error: serverErrorMessage('assignment.setDocumentAssignees', error.message) }
   }
 
   const row = Array.isArray(data) ? data[0] : data

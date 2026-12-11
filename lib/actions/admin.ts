@@ -7,10 +7,11 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { requireAdminOrAbove, requireSuperadmin } from '@/lib/export/auth'
 import { itsNumberSchema, itsNumberToLoginEmail } from '@/lib/auth/its'
 import { normalizeVendorName } from '@/lib/normalize'
-import { logRawError } from '@/lib/friendly-error'
+import { logRawError, serverErrorMessage } from '@/lib/friendly-error'
 import { getSelectedEvent, isEventMutable } from '@/lib/events/current'
 import { REFERENCE_DATA_TAGS } from '@/lib/cache/reference-data'
 import { revokeAllScrapeTokensFor } from '@/lib/scrape-token'
+import { recordAdminAudit } from '@/lib/audit'
 
 /** Supabase Auth ban length used to sign a deactivated account out everywhere (~100 years). */
 const DEACTIVATED_BAN_DURATION = '876000h'
@@ -97,7 +98,7 @@ export async function createStaffUser(input: {
   // handle_new_user trigger with a unique_violation, which createUser
   // surfaces as an error here rather than silently landing a duplicate.
   if (createError || !created?.user) {
-    return { ok: false, error: logRawError('admin.createStaffUser', createError?.message ?? 'no user returned') }
+    return { ok: false, error: serverErrorMessage('admin.createStaffUser', createError?.message ?? 'no user returned') }
   }
   const newUserId = created.user.id
 
@@ -140,6 +141,13 @@ export async function createStaffUser(input: {
     }
   }
 
+  await recordAdminAudit({
+    actorId: gate.staff.userId,
+    action: 'staff.create',
+    targetType: 'staff',
+    targetId: newUserId,
+    details: { itsNumber, role, departmentIds },
+  })
   revalidatePath('/admin')
   return { ok: true }
 }
@@ -183,8 +191,15 @@ export async function resetStaffPassword(input: { id: string; password: string }
   const admin = createAdminClient()
 
   const { error } = await admin.auth.admin.updateUserById(parsed.data.id, { password: parsed.data.password })
-  if (error) return { ok: false, error: logRawError('admin.resetStaffPassword', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.resetStaffPassword', error.message) }
 
+  // Never record the password itself.
+  await recordAdminAudit({
+    actorId: gate.staff.userId,
+    action: 'staff.reset_password',
+    targetType: 'staff',
+    targetId: parsed.data.id,
+  })
   return { ok: true }
 }
 
@@ -239,7 +254,7 @@ export async function updateStaffProfile(input: {
     .select('role, is_active')
     .eq('id', input.id)
     .maybeSingle()
-  if (beforeError) return { ok: false, error: logRawError('admin.updateStaffProfile:lookup', beforeError.message) }
+  if (beforeError) return { ok: false, error: serverErrorMessage('admin.updateStaffProfile:lookup', beforeError.message) }
   if (!before) return { ok: false, error: 'That account could not be found.' }
 
   const { error } = await supabase
@@ -247,7 +262,7 @@ export async function updateStaffProfile(input: {
     .update({ role: input.role, is_active: input.isActive })
     .eq('id', input.id)
 
-  if (error) return { ok: false, error: logRawError('admin.updateStaffProfile:profile', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.updateStaffProfile:profile', error.message) }
 
   // Security audit 3.5 (M5 + D9): access that has been taken away must really
   // stop. (a) Scrape tokens the person minted keep working for up to 30 days
@@ -305,7 +320,7 @@ export async function updateStaffProfile(input: {
       .eq('staff_id', input.id)
 
     if (assigneeError) {
-      return { ok: false, error: logRawError('admin.updateStaffProfile:assignees', assigneeError.message) }
+      return { ok: false, error: serverErrorMessage('admin.updateStaffProfile:assignees', assigneeError.message) }
     }
   }
 
@@ -315,7 +330,7 @@ export async function updateStaffProfile(input: {
     .eq('staff_id', input.id)
 
   if (deleteError) {
-    return { ok: false, error: logRawError('admin.updateStaffProfile:departments:clear', deleteError.message) }
+    return { ok: false, error: serverErrorMessage('admin.updateStaffProfile:departments:clear', deleteError.message) }
   }
 
   if (input.role === 'dept' && input.departmentIds.length > 0) {
@@ -324,10 +339,21 @@ export async function updateStaffProfile(input: {
       .insert(input.departmentIds.map((departmentId) => ({ staff_id: input.id, department_id: departmentId })))
 
     if (insertError) {
-      return { ok: false, error: logRawError('admin.updateStaffProfile:departments:insert', insertError.message) }
+      return { ok: false, error: serverErrorMessage('admin.updateStaffProfile:departments:insert', insertError.message) }
     }
   }
 
+  await recordAdminAudit({
+    actorId: gate.staff.userId,
+    action: 'staff.update',
+    outcome: accessCleanupFailed ? 'failed' : 'ok',
+    targetType: 'staff',
+    targetId: input.id,
+    details: {
+      before: { role: before.role, isActive: before.is_active },
+      after: { role: input.role, isActive: input.isActive, departmentIds: input.departmentIds },
+    },
+  })
   revalidatePath('/admin')
   if (accessCleanupFailed) {
     return {
@@ -361,8 +387,15 @@ export async function updateBudgetHeadMapping(input: {
     .update({ head_id: input.headId })
     .eq('id', input.budgetHeadId)
 
-  if (error) return { ok: false, error: logRawError('admin.updateBudgetHeadMapping', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.updateBudgetHeadMapping', error.message) }
 
+  await recordAdminAudit({
+    actorId: gate.staff.userId,
+    action: 'budget_head.map',
+    targetType: 'budget_head',
+    targetId: input.budgetHeadId,
+    details: { headId: input.headId },
+  })
   revalidatePath('/admin')
   revalidateTag(REFERENCE_DATA_TAGS.budgetHead)
   return { ok: true }
@@ -400,7 +433,7 @@ export async function mergeVendor(input: {
     .select('id')
     .eq('cluster_group_id', input.vendorId)
     .limit(1)
-  if (dependentsError) return { ok: false, error: logRawError('admin.mergeVendor:dependents', dependentsError.message) }
+  if (dependentsError) return { ok: false, error: serverErrorMessage('admin.mergeVendor:dependents', dependentsError.message) }
   if ((dependents ?? []).length > 0) {
     return {
       ok: false,
@@ -427,8 +460,15 @@ export async function mergeVendor(input: {
     .update({ cluster_group_id: input.targetVendorId, is_confirmed: true })
     .eq('id', input.vendorId)
 
-  if (error) return { ok: false, error: logRawError('admin.mergeVendor', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.mergeVendor', error.message) }
 
+  await recordAdminAudit({
+    actorId: gate.staff.userId,
+    action: 'vendor.merge',
+    targetType: 'vendor',
+    targetId: input.vendorId,
+    details: { into: input.targetVendorId },
+  })
   revalidatePath('/settings')
   return { ok: true }
 }
@@ -448,8 +488,9 @@ export async function unmergeVendor(input: { vendorId: number }): Promise<Action
     .update({ cluster_group_id: null })
     .eq('id', input.vendorId)
 
-  if (error) return { ok: false, error: logRawError('admin.unmergeVendor', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.unmergeVendor', error.message) }
 
+  await recordAdminAudit({ actorId: gate.staff.userId, action: 'vendor.unmerge', targetType: 'vendor', targetId: input.vendorId })
   revalidatePath('/settings')
   return { ok: true }
 }
@@ -554,7 +595,7 @@ export async function renameVendor(input: {
     .eq('id', vendorId)
 
   if (updateError) {
-    return { ok: false, error: logRawError('admin.renameVendor', updateError.message) }
+    return { ok: false, error: serverErrorMessage('admin.renameVendor', updateError.message) }
   }
 
   // Keep the old spelling resolvable. Best-effort: a failure here does not
@@ -569,6 +610,13 @@ export async function renameVendor(input: {
     if (aliasError) logRawError('admin.renameVendor:alias', aliasError.message)
   }
 
+  await recordAdminAudit({
+    actorId: gate.staff.userId,
+    action: 'vendor.rename',
+    targetType: 'vendor',
+    targetId: vendorId,
+    details: { from: current.display_name, to: displayName },
+  })
   revalidatePath('/settings')
   return { ok: true }
 }
@@ -649,7 +697,7 @@ export async function updateSubDepartmentBudget(input: {
   if (batchError || !batch) {
     return {
       ok: false,
-      error: logRawError('admin.updateSubDepartmentBudget:batch', batchError?.message ?? 'insert failed'),
+      error: serverErrorMessage('admin.updateSubDepartmentBudget:batch', batchError?.message ?? 'insert failed'),
     }
   }
 
@@ -661,8 +709,15 @@ export async function updateSubDepartmentBudget(input: {
     budget_amount: parsed.data.budgetAmount,
   })
 
-  if (error) return { ok: false, error: logRawError('admin.updateSubDepartmentBudget', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.updateSubDepartmentBudget', error.message) }
 
+  await recordAdminAudit({
+    actorId: gate.staff.userId,
+    action: 'budget.sub_department.set',
+    targetType: 'sub_department',
+    targetId: parsed.data.subDepartmentId,
+    details: { eventId: selectedEvent.id, budgetAmount: parsed.data.budgetAmount },
+  })
   revalidatePath('/settings')
   return { ok: true }
 }
@@ -685,7 +740,7 @@ export async function setVendorConfirmed(input: {
     .update({ is_confirmed: input.isConfirmed })
     .eq('id', input.vendorId)
 
-  if (error) return { ok: false, error: logRawError('admin.setVendorConfirmed', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.setVendorConfirmed', error.message) }
 
   revalidatePath('/settings')
   return { ok: true }
@@ -715,7 +770,7 @@ export async function setVendorTemplateEnabled(input: {
     .update({ use_line_item_template: input.enabled })
     .eq('id', input.vendorId)
 
-  if (error) return { ok: false, error: logRawError('admin.setVendorTemplateEnabled', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.setVendorTemplateEnabled', error.message) }
 
   revalidatePath('/settings')
   return { ok: true }
@@ -743,7 +798,7 @@ export async function setVendorBillNotRequired(input: {
     .update({ bill_not_required: input.billNotRequired })
     .eq('id', input.vendorId)
 
-  if (error) return { ok: false, error: logRawError('admin.setVendorBillNotRequired', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('admin.setVendorBillNotRequired', error.message) }
 
   revalidatePath('/settings')
   revalidatePath('/entries')
@@ -791,7 +846,7 @@ export async function saveVendorLineItemTemplate(input: {
     .eq('vendor_id', vendorId)
 
   if (deleteError) {
-    return { ok: false, error: logRawError('admin.saveVendorLineItemTemplate:clear', deleteError.message) }
+    return { ok: false, error: serverErrorMessage('admin.saveVendorLineItemTemplate:clear', deleteError.message) }
   }
 
   if (descriptions.length > 0) {
@@ -803,7 +858,7 @@ export async function saveVendorLineItemTemplate(input: {
       })),
     )
     if (insertError) {
-      return { ok: false, error: logRawError('admin.saveVendorLineItemTemplate:insert', insertError.message) }
+      return { ok: false, error: serverErrorMessage('admin.saveVendorLineItemTemplate:insert', insertError.message) }
     }
   }
 
@@ -836,7 +891,7 @@ function friendlyMasterDataError(context: string, error: { code?: string; messag
   if (error.code === '23505') {
     return 'That name or number is already in use -- pick a different one.'
   }
-  return logRawError(context, error.message)
+  return serverErrorMessage(context, error.message)
 }
 
 /**

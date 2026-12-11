@@ -12,6 +12,7 @@ import { isAdminOrAbove } from '@/lib/auth/roles'
 import { jsonRequestProblem, originProblem } from '@/lib/http-guards'
 import { publicEnv } from '@/lib/env'
 import { logRawError } from '@/lib/friendly-error'
+import { recordAdminAudit } from '@/lib/audit'
 
 export const runtime = 'nodejs'
 
@@ -108,6 +109,13 @@ async function handlePOST(request: NextRequest) {
       label: parsed.data.label ?? null,
       ttlHours: parsed.data.ttlHours,
     })
+    // Audit the issue, never the token value.
+    await recordAdminAudit({
+      actorId: auth.userId,
+      action: 'scrape_token.mint',
+      targetType: 'scrape_token',
+      details: { sourceSystem: parsed.data.sourceSystem, label: parsed.data.label ?? null, ttlHours: parsed.data.ttlHours },
+    })
 
     // `token` appears here and never again. The UI must show it once and tell
     // the operator to paste it into the bookmarklet immediately.
@@ -162,6 +170,7 @@ async function handleDELETE(request: NextRequest) {
 
   try {
     await revokeScrapeToken(id, auth.userId)
+    await recordAdminAudit({ actorId: auth.userId, action: 'scrape_token.revoke', targetType: 'scrape_token', targetId: id })
     return NextResponse.json({ revoked: id })
   } catch (error) {
     logRawError('scrape-token revoke', error instanceof Error ? error.message : String(error))

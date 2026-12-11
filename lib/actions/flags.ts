@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { createClient, getAuthUser } from '@/lib/supabase/server'
-import { logRawError } from '@/lib/friendly-error'
+import { serverErrorMessage } from '@/lib/friendly-error'
 import { getStaffContext } from '@/lib/export/auth'
 import { isAdminOrAbove } from '@/lib/auth/roles'
 import { assertEntryVisible } from '@/lib/auth/scope'
@@ -62,7 +62,7 @@ export async function resolveFlag(input: {
     .eq('id', flagId)
     .maybeSingle()
   if (flagError) {
-    return { ok: false, error: logRawError('flags.resolveFlag:lookup', flagError.message) }
+    return { ok: false, error: serverErrorMessage('flags.resolveFlag:lookup', flagError.message) }
   }
   if (!flagRow) {
     return { ok: false, error: 'That flag could not be found.' }
@@ -93,7 +93,7 @@ export async function resolveFlag(input: {
     .select('id')
 
   if (error) {
-    return { ok: false, error: logRawError('flags.resolveFlag', error.message) }
+    return { ok: false, error: serverErrorMessage('flags.resolveFlag', error.message) }
   }
   if (!data || data.length === 0) {
     return {

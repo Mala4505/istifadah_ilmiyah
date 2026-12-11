@@ -14,7 +14,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { requireSuperadmin } from '@/lib/export/auth'
-import { logRawError } from '@/lib/friendly-error'
+import { serverErrorMessage } from '@/lib/friendly-error'
 
 export type ItemCatalogActionResult = { ok: true } | { ok: false; error: string }
 export type CreateItemResult = { ok: true; itemId: number } | { ok: false; error: string }
@@ -55,7 +55,7 @@ export async function setItemCatalogConfirmed(input: {
     p_item_ids: parsed.data.itemIds,
     p_confirmed: parsed.data.confirmed,
   })
-  if (error) return { ok: false, error: logRawError('itemCatalog.setConfirmed', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('itemCatalog.setConfirmed', error.message) }
   return done()
 }
 
@@ -80,7 +80,7 @@ export async function renameItemCatalog(input: { itemId: number; label: string }
     .update({ canonical_label: parsed.data.label })
     .eq('id', parsed.data.itemId)
     .select('id')
-  if (error) return { ok: false, error: logRawError('itemCatalog.rename', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('itemCatalog.rename', error.message) }
   if (!data || data.length === 0) return { ok: false, error: 'That catalog item no longer exists.' }
   return done()
 }
@@ -102,7 +102,7 @@ export async function moveItemCatalogFamily(input: {
     p_item_id: parsed.data.itemId,
     p_family_id: parsed.data.familyId,
   })
-  if (error) return { ok: false, error: logRawError('itemCatalog.moveFamily', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('itemCatalog.moveFamily', error.message) }
   return done()
 }
 
@@ -125,7 +125,7 @@ export async function mergeItemCatalog(input: {
     p_source_id: parsed.data.sourceItemId,
     p_target_id: parsed.data.targetItemId,
   })
-  if (error) return { ok: false, error: logRawError('itemCatalog.merge', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('itemCatalog.merge', error.message) }
   return done()
 }
 
@@ -152,7 +152,7 @@ export async function assignItemDescription(input: {
     p_raw_description: parsed.data.rawDescription,
     p_item_id: parsed.data.itemId,
   })
-  if (error) return { ok: false, error: logRawError('itemCatalog.assign', error.message) }
+  if (error) return { ok: false, error: serverErrorMessage('itemCatalog.assign', error.message) }
   return done()
 }
 
@@ -184,7 +184,7 @@ export async function createItemCatalog(input: {
   })
   const newId = Number(data)
   if (error || !Number.isInteger(newId) || newId <= 0) {
-    return { ok: false, error: logRawError('itemCatalog.create', error?.message ?? 'no id returned') }
+    return { ok: false, error: serverErrorMessage('itemCatalog.create', error?.message ?? 'no id returned') }
   }
 
   if (parsed.data.rawDescription) {
@@ -196,7 +196,7 @@ export async function createItemCatalog(input: {
       revalidatePath(PATH)
       return {
         ok: false,
-        error: logRawError(
+        error: serverErrorMessage(
           'itemCatalog.create:assign',
           `The item was created but the line could not be assigned to it. ${assignError.message}`,
         ),

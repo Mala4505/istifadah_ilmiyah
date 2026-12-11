@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { createClient, getAuthUser } from '@/lib/supabase/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { logRawError } from '@/lib/friendly-error'
+import { logRawError, serverErrorMessage } from '@/lib/friendly-error'
 import { getSelectedEvent, isEventMutable } from '@/lib/events/current'
 import { normalizeVendorName } from '@/lib/normalize'
 import { requireAdminOrAbove } from '@/lib/export/auth'
@@ -45,7 +45,7 @@ const createManualEntrySchema = z.object({
     .optional()
     .or(z.literal('')),
   amount: z
-    .number({ invalid_type_error: 'Enter the amount.' })
+    .number({ error: 'Enter the amount.' })
     .finite()
     .positive('The amount must be more than zero.')
     .max(99_999_999_999.99, 'That amount is too large.'),
@@ -171,7 +171,7 @@ export async function createManualEntry(input: CreateManualEntryInput): Promise<
     .maybeSingle()
 
   if (profileError) {
-    return { ok: false, error: logRawError('entries.createManualEntry:profile', profileError.message) }
+    return { ok: false, error: serverErrorMessage('entries.createManualEntry:profile', profileError.message) }
   }
   if (!profile || !profile.is_active) {
     return { ok: false, error: 'Your account is not active yet. Ask an administrator to activate it.' }
@@ -190,7 +190,7 @@ export async function createManualEntry(input: CreateManualEntryInput): Promise<
       .select('department_id')
       .eq('staff_id', user.id)
     if (deptsError) {
-      return { ok: false, error: logRawError('entries.createManualEntry:departments', deptsError.message) }
+      return { ok: false, error: serverErrorMessage('entries.createManualEntry:departments', deptsError.message) }
     }
     const ids = (depts ?? []).map((d) => d.department_id as number)
     if (ids.length === 1) {
@@ -218,7 +218,7 @@ export async function createManualEntry(input: CreateManualEntryInput): Promise<
       .eq('id', fields.budgetHeadId)
       .maybeSingle()
     if (headError) {
-      return { ok: false, error: logRawError('entries.createManualEntry:budgetHead', headError.message) }
+      return { ok: false, error: serverErrorMessage('entries.createManualEntry:budgetHead', headError.message) }
     }
     if (!head || (head.department_id !== null && head.department_id !== departmentId)) {
       return { ok: false, error: 'That budget head does not belong to the chosen department.' }
@@ -232,7 +232,7 @@ export async function createManualEntry(input: CreateManualEntryInput): Promise<
     if (numberError || typeof generatedNumber !== 'string') {
       return {
         ok: false,
-        error: logRawError(
+        error: serverErrorMessage(
           'entries.createManualEntry:number',
           numberError?.message ?? 'next_manual_ubbl_number returned no value'
         ),
@@ -269,7 +269,7 @@ export async function createManualEntry(input: CreateManualEntryInput): Promise<
     const isNumberClash =
       insertError?.message.includes('entries_ubbl_number_key') ?? false
     if (!isNumberClash) {
-      return { ok: false, error: logRawError('entries.createManualEntry:insert', insertError?.message ?? 'insert returned no row') }
+      return { ok: false, error: serverErrorMessage('entries.createManualEntry:insert', insertError?.message ?? 'insert returned no row') }
     }
   }
 
@@ -356,7 +356,7 @@ export async function voidEntries({ entryIds, note }: VoidEntriesInput): Promise
     .select('id')
 
   if (error) {
-    return { success: false, updatedCount: 0, requestedCount, error: logRawError('entries.voidEntries', error.message) }
+    return { success: false, updatedCount: 0, requestedCount, error: serverErrorMessage('entries.voidEntries', error.message) }
   }
 
   const updatedCount = data?.length ?? 0
@@ -472,7 +472,7 @@ export async function replaceProvisionalUbblNumber(input: {
     .select('id')
 
   if (error) {
-    return { ok: false, error: logRawError('entries.replaceProvisionalUbblNumber', error.message) }
+    return { ok: false, error: serverErrorMessage('entries.replaceProvisionalUbblNumber', error.message) }
   }
   if (!data || data.length === 0) {
     return {

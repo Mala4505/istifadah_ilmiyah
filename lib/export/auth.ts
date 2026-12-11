@@ -14,6 +14,7 @@ import { cache } from 'react'
 import { createClient, getCachedUser } from '@/lib/supabase/server'
 import type { StaffRole } from '@/lib/auth/roles'
 import { isAdminOrAbove, isSuperadmin } from '@/lib/auth/roles'
+import { recordAdminAudit } from '@/lib/audit'
 
 export interface StaffContext {
   userId: string
@@ -63,19 +64,38 @@ export type AdminGate =
   | { ok: false; reason: 'signed_out' | 'inactive' | 'not_admin' }
 
 /** The one check the /export page and its route handlers call before anything admin-scoped runs. */
-export async function requireAdminOrAbove(): Promise<AdminGate> {
+export async function requireAdminOrAbove(action = 'admin_or_above'): Promise<AdminGate> {
   const staff = await getStaffContext()
   if (!staff) return { ok: false, reason: 'signed_out' }
-  if (!staff.isActive) return { ok: false, reason: 'inactive' }
-  if (!isAdminOrAbove(staff.role)) return { ok: false, reason: 'not_admin' }
+  if (!staff.isActive) return deny(staff, action, 'inactive')
+  if (!isAdminOrAbove(staff.role)) return deny(staff, action, 'not_admin')
   return { ok: true, staff }
 }
 
 /** The one check user-management actions (create/update staff accounts) call — superadmin only. */
-export async function requireSuperadmin(): Promise<AdminGate> {
+export async function requireSuperadmin(action = 'superadmin'): Promise<AdminGate> {
   const staff = await getStaffContext()
   if (!staff) return { ok: false, reason: 'signed_out' }
-  if (!staff.isActive) return { ok: false, reason: 'inactive' }
-  if (!isSuperadmin(staff.role)) return { ok: false, reason: 'not_admin' }
+  if (!staff.isActive) return deny(staff, action, 'inactive')
+  if (!isSuperadmin(staff.role)) return deny(staff, action, 'not_admin')
   return { ok: true, staff }
+}
+
+/**
+ * A signed-in user was refused: record it (Secure Coding Standard, Security
+ * Logging -- "access control violations"). Signed-out callers are not logged
+ * here; the middleware already redirects them and api_request_log has the 401s.
+ */
+async function deny(
+  staff: StaffContext,
+  action: string,
+  reason: 'inactive' | 'not_admin'
+): Promise<AdminGate> {
+  await recordAdminAudit({
+    actorId: staff.userId,
+    action: `gate:${action}`,
+    outcome: 'denied',
+    details: { reason, role: staff.role },
+  })
+  return { ok: false, reason }
 }

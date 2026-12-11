@@ -25,7 +25,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
 import { requireSuperadmin } from '@/lib/export/auth'
-import { friendlyErrorMessage, logRawError } from '@/lib/friendly-error'
+import { friendlyErrorMessage, logRawError, serverErrorMessage } from '@/lib/friendly-error'
 import { buildIlikeOrFilter } from '@/lib/postgrest-filter'
 import { getAllEvents, getSelectedEventId } from '@/lib/events/current'
 import { loadAddToTagOptions } from '@/lib/tags/entries-queries'
@@ -175,7 +175,7 @@ async function insertTagEntries(
         { onConflict: 'tag_id,entry_id', ignoreDuplicates: true }
       )
       .select('entry_id')
-    if (error) return { linked, error: error.message }
+    if (error) return { linked, error: serverErrorMessage('tags.link', error.message) }
     linked += (data ?? []).length
   }
   return { linked, error: null }
