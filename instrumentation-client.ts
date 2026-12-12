@@ -14,6 +14,9 @@
  * runs on locally without a real Sentry project. `enabled` guards that case
  * so Sentry no-ops cleanly instead of warning on every page load.
  */
+
+// First thing in the browser: zod's eval probe would trip the CSP otherwise.
+import '@/lib/zod-config'
 import * as Sentry from '@sentry/nextjs'
 import { publicEnv } from '@/lib/env'
 

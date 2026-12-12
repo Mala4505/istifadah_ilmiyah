@@ -1,3 +1,4 @@
+import '@/lib/zod-config' // must run before any schema parses (CSP: no eval)
 import { z } from 'zod'
 
 /**
